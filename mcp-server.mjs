@@ -60,6 +60,13 @@ const INSTRUCTIONS = process.env.NEBULA_MCP_INSTRUCTIONS || DEFAULT_INSTRUCTIONS
 // MCP 协议版本（当前规范）
 const PROTOCOL_VERSION = '2024-11-05'
 
+// agentId 缺省值：显式参数优先；不填时读环境变量 NEBULA_AGENT_ID（各端在 mcp 配置的 env 里设置）。
+function resolveAgentId(v) {
+  if (v != null && String(v) !== '') return String(v)
+  const fallback = process.env.NEBULA_AGENT_ID
+  return fallback != null && String(fallback) !== '' ? String(fallback) : undefined
+}
+
 // ── 多库（namespace）支持 ────────────────────────────────────────────────
 // 可选参数：不传 namespace 时走原来的 DATA_DIR 单库（完全向后兼容）；
 // 传了则用 DATA_DIR/__ns__/<name> 子目录，各库互不干扰。
@@ -146,7 +153,7 @@ function sendProgress(progressToken, progress, total, message) {
 const TOOLS = [
   {
     name: 'remember',
-    description: '写入一条记忆。可选 importance（0~1，1.0 表示置顶/永久事实，永不受时间衰减，用于存 API 密钥、用户称呼偏好等关键信息）、kind（episode/fact/note/profile）、tags。',
+    description: '写入一条记忆。可选 importance（0~1，1.0 表示置顶/永久事实，永不受时间衰减，用于存 API 密钥、用户称呼偏好等关键信息）、kind（episode/fact/note/profile）、tags。scope=private 时仅同 agentId 可见（调试过程/临时结论用）；scope 缺省 shared。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -156,7 +163,7 @@ const TOOLS = [
         tags: { type: 'array', items: { type: 'string' }, description: '标签' },
         namespace: { type: 'string', description: '目标记忆库（可选）。不填=默认单库；填了写入独立子库，如 work/personal。仅字母数字、_、-，≤64字符。' },
         scope: { type: 'string', enum: ['shared', 'private'], description: '可见性：shared（默认，所有人可见）或 private（仅同 agentId 可见）' },
-        agentId: { type: 'string', description: '写入方 agent 标识；scope=private 时用于隔离，同 agentId 才能召回' },
+        agentId: { type: 'string', description: '写入方 agent 标识（如 kimi-code / zcode）；scope=private 时用于隔离，同 agentId 才能召回。不填时用环境变量 NEBULA_AGENT_ID（若已配置）' },
       },
       required: ['text'],
     },
@@ -172,7 +179,7 @@ const TOOLS = [
         strategy: { type: 'string', enum: ['lex', 'graph', 'hybrid'], description: '召回策略，默认 hybrid（四臂融合）' },
         explain: { type: 'boolean', description: 'true = 返回打分拆解（parts）与命中词（matchedTerms），默认 false' },
         namespace: { type: 'string', description: '目标记忆库（可选）。不填=默认单库；填了只在该子库内检索。' },
-        agentId: { type: 'string', description: '调用方 agent 标识；可看到同 agentId 的 private 记忆（不填看不到 private）' },
+        agentId: { type: 'string', description: '调用方 agent 标识；可看到同 agentId 的 private 记忆（不填时用环境变量 NEBULA_AGENT_ID，若已配置；否则看不到 private）' },
       },
       required: ['query'],
     },
@@ -188,7 +195,7 @@ const TOOLS = [
         limit: { type: 'number', description: '最多分析条数，默认 6' },
         strategy: { type: 'string', enum: ['lex', 'graph', 'hybrid'], description: '按哪种策略解释，默认 hybrid' },
         namespace: { type: 'string', description: '目标记忆库（可选）。不填=默认单库。' },
-        agentId: { type: 'string', description: '调用方 agent 标识；可看到同 agentId 的 private 记忆（不填看不到 private）' },
+        agentId: { type: 'string', description: '调用方 agent 标识；可看到同 agentId 的 private 记忆（不填时用环境变量 NEBULA_AGENT_ID，若已配置；否则看不到 private）' },
       },
       required: ['query'],
     },
@@ -254,8 +261,13 @@ async function callTool(name, args, defaultMem, onProgress) {
       if (args.kind) input.kind = args.kind
       if (args.importance != null) input.importance = Number(args.importance)
       if (Array.isArray(args.tags)) input.tags = args.tags.map(String)
-      if (args.scope) input.scope = String(args.scope)
-      if (args.agentId) input.agentId = String(args.agentId)
+      const scope = args.scope ? String(args.scope) : undefined
+      const agentId = resolveAgentId(args.agentId)
+      if (scope === 'private' && !agentId) {
+        throw new Error('scope=private 需要 agentId（可在参数中传入，或配置环境变量 NEBULA_AGENT_ID）')
+      }
+      if (scope) input.scope = scope
+      if (agentId) input.agentId = agentId
       const r = await mem.remember(input)
       return {
         content: [{ type: 'text', text: JSON.stringify({ id: r.id, deduped: r.deduped }) }],
@@ -266,7 +278,7 @@ async function callTool(name, args, defaultMem, onProgress) {
       const limit = Math.max(1, Math.min(50, Number(args.limit) || 6))
       const strategy = normalizeStrategy(args.strategy)
       const explain = args.explain === true
-      const hits = await mem.recall(query, { limit, strategy, debug: explain, agentId: args.agentId })
+      const hits = await mem.recall(query, { limit, strategy, debug: explain, agentId: resolveAgentId(args.agentId) })
       // 进度通知：仅当客户端传了 progressToken（onProgress 存在）时分批发出。
       // 没有 token 时此块完全不执行，返回内容与旧版逐字一致。
       if (onProgress && hits.length) {
@@ -296,7 +308,7 @@ async function callTool(name, args, defaultMem, onProgress) {
       const query = String(args.query || '')
       const limit = Math.max(1, Math.min(50, Number(args.limit) || 6))
       const strategy = normalizeStrategy(args.strategy)
-      let hits = await mem.recall(query, { limit, strategy, debug: true, agentId: args.agentId })
+      let hits = await mem.recall(query, { limit, strategy, debug: true, agentId: resolveAgentId(args.agentId) })
       if (args.id) hits = hits.filter((h) => h.id === String(args.id))
       if (!hits.length) {
         return { content: [{ type: 'text', text: '(没有命中：query 与记忆无共同词，或候选都因 dormant/archived/冲突未召回)' }] }
