@@ -1105,6 +1105,11 @@ class NebulaMemory {
     this._compactNodesNow = true;
     this._maybeCompact();
     this._compactNodesNow = false;
+    // 压缩重写了 nodes.jsonl（只留存活集），旧墓碑计数随之失效；清掉原始缓存，
+    // 后续按需重新读取，避免 stats 仍把已压实删除的节点算作墓碑。
+    this._raw.clear();
+    this._rawLoaded = false;
+    this._tombstones = 0;
     if (this._traceLines > num(this.opts.traceMax, 200)) this._compactTrace();
     await this._awaitPendingSnapshot();
     this._writeIndexSnapshot();
