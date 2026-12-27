@@ -2,10 +2,11 @@
 /**
  * check-mcp-tools.mjs — MCP 接口回归（零依赖，起一个真实 stdio MCP 进程）
  *
- * 钉住三件事：
- *   1. tools/list 暴露 remember / recall / explain_recall，且 recall 的 schema 带 strategy/explain；
+ * 钉住四件事：
+ *   1. tools/list 暴露七个工具，且 recall 的 schema 带 strategy/explain；
  *   2. recall 的 strategy=lex/graph/hybrid 都能跑，explain=true 返回打分拆解与命中词；
- *   3. explain_recall 给出可读的「为什么被召回」；非法 strategy 返回 JSON-RPC 错误而不是静默降级。
+ *   3. explain_recall 给出可读的「为什么被召回」；非法 strategy 返回 JSON-RPC 错误而不是静默降级；
+ *   4. recall_context 返回有长度上限的上下文，遗忘与压缩后统计准确。
  *
  * 用法：node scripts/check-mcp-tools.mjs
  * 退出码：0 全过 / 1 有失败
@@ -74,8 +75,9 @@ async function main() {
 
   const list = await rpc('tools/list', {})
   const tools = (list.result?.tools || []).map((t) => t.name)
-  ok(tools.includes('remember') && tools.includes('recall'), 'tools/list 含 remember / recall', tools.join(', '))
-  ok(tools.includes('explain_recall'), 'tools/list 含 explain_recall')
+  const expectedTools = ['remember', 'recall', 'explain_recall', 'recall_context', 'stats', 'forget', 'compact']
+  ok(expectedTools.every((name) => tools.includes(name)) && tools.length === expectedTools.length,
+    'tools/list 含全部七个工具', tools.join(', '))
 
   const recallSchema = (list.result?.tools || []).find((t) => t.name === 'recall')?.inputSchema || {}
   const props = recallSchema.properties || {}
@@ -83,8 +85,9 @@ async function main() {
     'recall 暴露 strategy 枚举', (props.strategy?.enum || []).join(','))
   ok(props.explain?.type === 'boolean', 'recall 暴露 explain 开关')
 
-  await call('remember', { text: '扫描版合同：甲方某某公司，金额 128000 元整', kind: 'fact', importance: 0.9 })
-  await call('remember', { text: '合同模板下载链接在共享盘，金额字段要留空', kind: 'note' })
+  const firstMemory = JSON.parse(await call('remember', { text: '扫描版合同：甲方某某公司，金额 128000 元整', kind: 'fact', importance: 0.9 }))
+  const secondMemory = JSON.parse(await call('remember', { text: '合同模板下载链接在共享盘，金额字段要留空', kind: 'note' }))
+  const thirdMemory = JSON.parse(await call('remember', { text: '合同 金额 超长明细：' + '明细条目 1234567890 '.repeat(15), kind: 'note' }))
 
   const lex = await call('recall', { query: '合同 金额', strategy: 'lex', limit: 5 })
   ok(lex.startsWith('1. '), 'strategy=lex 正常返回', lex.split('\n')[0])
@@ -105,6 +108,23 @@ async function main() {
 
   const why = await call('explain_recall', { query: '合同 金额', limit: 3 })
   ok(/命中词/.test(why) && /词法/.test(why) && /为什么|命中/.test(why), 'explain_recall 给出可读解释', why.split('\n')[0])
+
+  const ctx = await call('recall_context', { query: '合同 金额', limit: 5, maxChars: 2000 })
+  ok(/【记忆 fact】/.test(ctx) && /【记忆 note】/.test(ctx), 'recall_context 返回多类型上下文块', ctx.split('\n')[0])
+  const capped = await call('recall_context', { query: '合同 金额', limit: 5, maxChars: 100 })
+  ok(capped.length <= 100 && !capped.includes('超长明细'), 'recall_context 遵守 maxChars 上限（截断超长记忆）', `len=${capped.length}`)
+
+  const beforeForget = JSON.parse(await call('stats', {}))
+  ok(beforeForget.nodes === 3, 'forget 前 stats 有三节点', `nodes=${beforeForget.nodes}`)
+  await call('forget', { id: firstMemory.id })
+  await call('forget', { id: secondMemory.id })
+  await call('forget', { id: thirdMemory.id })
+  const afterForget = JSON.parse(await call('stats', {}))
+  ok(afterForget.nodes === 0 && afterForget.tombstones === 3, 'forget 后 stats 记录三条墓碑', `nodes=${afterForget.nodes}, tombstones=${afterForget.tombstones}`)
+  const compacted = JSON.parse(await call('compact', {}))
+  ok(compacted.ok === true, 'compact 成功', `nodeLines=${compacted.nodeLines}`)
+  const afterCompact = JSON.parse(await call('stats', {}))
+  ok(afterCompact.tombstones === 0, 'compact 后 stats 墓碑归零', `tombstones=${afterCompact.tombstones}`)
 
   let badStrategyErr = ''
   try {

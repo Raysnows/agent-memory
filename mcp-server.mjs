@@ -153,7 +153,7 @@ function sendProgress(progressToken, progress, total, message) {
 const TOOLS = [
   {
     name: 'remember',
-    description: '写入一条记忆。可选 importance（0~1，1.0 表示置顶/永久事实，永不受时间衰减，用于存 API 密钥、用户称呼偏好等关键信息）、kind（episode/fact/note/profile）、tags。scope=private 时仅同 agentId 可见（调试过程/临时结论用）；scope 缺省 shared。',
+    description: '写入一条记忆。可选 importance（0~1，1.0 表示置顶/永久事实，永不受时间衰减，用于用户称呼偏好、长期决策等稳定事实）、kind（episode/fact/note/profile）、tags。scope=private 时仅同 agentId 可见（调试过程/临时结论用）；scope 缺省 shared。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -195,6 +195,21 @@ const TOOLS = [
         limit: { type: 'number', description: '最多分析条数，默认 6' },
         strategy: { type: 'string', enum: ['lex', 'graph', 'hybrid'], description: '按哪种策略解释，默认 hybrid' },
         namespace: { type: 'string', description: '目标记忆库（可选）。不填=默认单库。' },
+        agentId: { type: 'string', description: '调用方 agent 标识；可看到同 agentId 的 private 记忆（不填时用环境变量 NEBULA_AGENT_ID，若已配置；否则看不到 private）' },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'recall_context',
+    description: '召回与 query 相关的记忆，拼成一段有长度上限的上下文块，供模型直接把当前情境接进对话。默认最多 6 条、累计 2000 字，超出即截断；无命中返回空文本。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '要检索的内容' },
+        limit: { type: 'number', description: '最多返回条数，默认 6' },
+        maxChars: { type: 'number', description: '上下文块累计最大字符数，默认 2000' },
+        namespace: { type: 'string', description: '目标记忆库（可选）。不填=默认单库；填了只在该子库内检索。' },
         agentId: { type: 'string', description: '调用方 agent 标识；可看到同 agentId 的 private 记忆（不填时用环境变量 NEBULA_AGENT_ID，若已配置；否则看不到 private）' },
       },
       required: ['query'],
@@ -321,6 +336,22 @@ async function callTool(name, args, defaultMem, onProgress) {
       const lines = [`查询 "${query}" strategy=${strategy}${note}，命中 ${hits.length} 条：`, '']
       hits.forEach((h, i) => { lines.push(explainLine(h, i), '') })
       return { content: [{ type: 'text', text: lines.join('\n').trimEnd() }] }
+    }
+    case 'recall_context': {
+      const query = String(args.query || '')
+      const limit = Math.max(1, Math.min(50, Number(args.limit) || 6))
+      const maxChars = Math.max(100, Math.min(20000, Number(args.maxChars) || 2000))
+      const hits = await mem.recall(query, { limit, strategy: 'hybrid', agentId: resolveAgentId(args.agentId) })
+      if (!hits.length) return { content: [{ type: 'text', text: '' }] }
+      const lines = []
+      let chars = 0
+      for (const h of hits) {
+        const line = `【记忆 ${h.kind}】${h.text}`
+        if (chars + line.length > maxChars) break
+        lines.push(line)
+        chars += line.length
+      }
+      return { content: [{ type: 'text', text: lines.join('\n') }] }
     }
     case 'stats': {
       const s = await mem.stats()
