@@ -113,3 +113,5 @@ WorkBuddy MCP 的标准握手流程：启动 `mcp-server.mjs` → 发 `initializ
 相关：主 README「多个 Agent 共用一份记忆（单机多客户端）」一节；通用机制与边界见 [README](../README.md#多个-agent-共用一份记忆单机多客户端)。
 
 WorkBuddy 侧的共享文档（含更完整的互通验证表、薄索引兼容实测与 `prewarm.mjs` 预热脚本）：[docs/DSH-WORKBUDDY-SHARED-MEMORY.md](https://github.com/yb-zhai/nebula-workbuddy/blob/master/docs/DSH-WORKBUDDY-SHARED-MEMORY.md)。
+
+Step 4 复评（多端共享 `scope`/`agentId` 分区约定的 A/B 评测）：[Step4-共享分区AB评测-2026-12-27.md](./Step4-共享分区AB评测-2026-12-27.md) —— B 完成率 30/30 vs A 0/30，跨端陈旧记忆误引用 0 vs 30，分区约定确认保留。
